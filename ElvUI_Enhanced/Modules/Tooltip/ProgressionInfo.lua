@@ -24,6 +24,7 @@ local UnitIsPlayer = UnitIsPlayer
 local UnitLevel = UnitLevel
 
 local MAX_PLAYER_LEVEL = MAX_PLAYER_LEVEL
+local INSPECT_ACHIEVEMENT_READY = "INSPECT_ACHIEVEMENT_READY"
 
 local difficulties = {"H25", "H10", "N25", "N10"}
 
@@ -247,6 +248,32 @@ local function SetProgressionInfo(guid, tt)
 	end
 end
 
+function PI:AchievementFrameComparison_OnEvent(frame, event, ...)
+	-- Background comparison requests are unsafe while the Blizzard comparison UI is hidden.
+	if event ~= INSPECT_ACHIEVEMENT_READY or frame:IsVisible() then
+		self.hooks[frame].OnEvent(frame, event, ...)
+	end
+end
+
+function PI:HookAchievementFrameComparison()
+	if not AchievementFrameComparison then
+		self:RegisterEvent("ADDON_LOADED")
+		return
+	end
+
+	self:UnregisterEvent("ADDON_LOADED")
+
+	if not self:IsHooked(AchievementFrameComparison, "OnEvent") then
+		self:RawHookScript(AchievementFrameComparison, "OnEvent", "AchievementFrameComparison_OnEvent")
+	end
+end
+
+function PI:ADDON_LOADED(_, addon)
+	if addon == "Blizzard_AchievementUI" then
+		self:HookAchievementFrameComparison()
+	end
+end
+
 local function ShowInspectInfo(tt)
 	if InCombatLockdown() then return end
 
@@ -275,34 +302,51 @@ local function ShowInspectInfo(tt)
 	if progressCache[guid] and (frameShowen or (GetTime() - progressCache[guid].timer) < 600) then
 		SetProgressionInfo(guid, tt)
 	elseif not frameShowen then
+		PI:HookAchievementFrameComparison()
 		PI.compareGUID = guid
 
-		PI:RegisterEvent("INSPECT_ACHIEVEMENT_READY")
-
-		if AchievementFrameComparison then
-			AchievementFrameComparison:UnregisterEvent("INSPECT_ACHIEVEMENT_READY")
-		end
+		PI:RegisterEvent(INSPECT_ACHIEVEMENT_READY)
 
 		ClearAchievementComparisonUnit()
 		SetAchievementComparisonUnit(unit)
 	end
 end
 
-function PI:INSPECT_ACHIEVEMENT_READY()
-	UpdateProgression(self.compareGUID)
+function PI:INSPECT_ACHIEVEMENT_READY(_, readyGUID)
+	self:HookAchievementFrameComparison()
+
+	if AchievementFrameComparison and AchievementFrameComparison:IsVisible() then
+		self:UnregisterEvent(INSPECT_ACHIEVEMENT_READY)
+		self.compareGUID = nil
+		return
+	end
+
+	local guid = self.compareGUID
+	if not guid then
+		self:UnregisterEvent(INSPECT_ACHIEVEMENT_READY)
+		return
+	end
+
+	if readyGUID ~= guid then return end
+
+	self:UnregisterEvent(INSPECT_ACHIEVEMENT_READY)
+	self.compareGUID = nil
+
+	UpdateProgression(guid)
 	ClearAchievementComparisonUnit()
 
-	if UnitExists("mouseover") and UnitGUID("mouseover") == self.compareGUID then
+	if UnitExists("mouseover") and UnitGUID("mouseover") == guid then
 		GameTooltip:SetUnit("mouseover")
 	end
+end
 
-	self:UnregisterEvent("INSPECT_ACHIEVEMENT_READY")
-
-	if AchievementFrameComparison then
-		AchievementFrameComparison:RegisterEvent("INSPECT_ACHIEVEMENT_READY")
-	end
-
+function PI:DisableProgressionInfo()
 	self.compareGUID = nil
+	self:UnregisterAllEvents()
+	self:UnhookAll()
+
+	-- Keep the guard active for late or third-party comparison responses.
+	self:HookAchievementFrameComparison()
 end
 
 function PI:MODIFIER_STATE_CHANGED(_, key)
@@ -324,8 +368,7 @@ function PI:UpdateSettings()
 	if enabled then
 		self:ToggleState()
 	else
-		self:UnregisterEvent("INSPECT_ACHIEVEMENT_READY")
-		self:UnhookAll()
+		self:DisableProgressionInfo()
 	end
 end
 
@@ -341,6 +384,8 @@ end
 
 function PI:ToggleState()
 	if E.db.enhanced.tooltip.progressInfo.enable then
+		self:HookAchievementFrameComparison()
+
 		if E.private.tooltip.enabled and TT then
 			if not self:IsHooked(TT, "GameTooltip_OnTooltipSetUnit", ShowInspectInfo) then
 				self:SecureHook(TT, "GameTooltip_OnTooltipSetUnit", ShowInspectInfo)
@@ -353,12 +398,13 @@ function PI:ToggleState()
 
 		self:UpdateModifier()
 	else
-		self:UnregisterAllEvents()
-		self:UnhookAll()
+		self:DisableProgressionInfo()
 	end
 end
 
 function PI:Initialize()
+	self:HookAchievementFrameComparison()
+
 	if not E.db.enhanced.tooltip.progressInfo.enable then return end
 
 	self.progressCache = progressCache
